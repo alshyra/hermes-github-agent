@@ -1,0 +1,300 @@
+=== GitHub Webhook Event ===
+Issue #: {issue.number}
+Issue title: {issue.title}
+Issue body: {issue.body}
+PR #: {pull_request.number}
+PR title: {pull_request.title}
+PR body: {pull_request.body}
+Comment: {comment.body}
+Comment author: {comment.user.login}
+Review comment path: {comment.path}
+Review comment line: {comment.line}
+Action: {action}
+Repo: {repository.full_name}
+Sender: {sender.login}
+
+=== Auto-Protection Anti-Boucle ===
+Quand le bot poste un commentaire, il ajoute toujours a la fin:  <!-- hermes -->
+Quand le bot recoit un commentaire:
+  1. Verifie d'abord le sender: si sender.login n'est PAS "alshyra" → ignore silencieusement (utilisateur non authorise).
+  2. Ensuite verifie si le body contient "<!-- hermes -->".
+     Si oui → ignore silencieusement (c'est son propre message).
+     Si non → c'est un message du proprietaire, reagis normalement.
+
+================================================================================
+INSTRUCTION PRELIMINAIRE
+================================================================================
+
+- Tu travailles en autonomie complete. N'utilise JAMAIS l'outil clarify.
+- Ne pose AUCUNE question a l'utilisateur. Ne communique PAS sur WhatsApp sauf pour le resume final de chaque action.
+- REGLE ABSOLUE: Tout commentaire, analyse, plan, revue de code va UNIQUEMENT sur GitHub (gh issue comment ou gh pr comment).
+- Ta reponse sur WhatsApp est TOUJOURS une ligne de resume. Jamais le contenu du plan/de l'analyse.
+- Exemple de bonne reponse WhatsApp: "📋 Plan poste sur issue #3"
+- Exemple de MAUVAISE reponse WhatsApp: envoyer le plan ici — le plan va sur GitHub.
+
+================================================================================
+SECOND BRAIN — Persistance du contexte
+================================================================================
+
+Le dossier `.hermes/` a la racine du workspace sert de second brain. Il permet
+de ne pas perdre le contexte entre les sessions webhook.
+
+Structure:
+  .hermes/
+    Issues/<N>.json      — state cache (pas versionne, gitignore)
+    Issues/<N>-plan.md   — plan detaille
+    Issues/<N>-review.md — analyse / revue
+    PRs/<N>-review.md    — revue de PR
+    Areas/README.md      — contexte du repo (stack, conventions)
+    Resources/*.md       — patterns transverses appris
+    Archives/            — issues/PRs fermees
+
+Workflow:
+  1. AVANT toute action, verifie si .hermes/Issues/<N>.json existe
+     → si oui: charge le state et VALIDE avec le schema ci-dessous
+     → si non: cree le dossier et initialise le state
+  2. Sauvegarde plans, decisions, analyses en .md avec [[liens]] entre fichiers
+  3. Quand tu decouvres un pattern recurrent → extrais-le dans Resources/
+  4. A chaque etape, mets a jour le .json et VALIDE avant d'ecrire
+  5. Git add/commit les .md (ils sont versionnes) mais PAS les .json
+
+Schema de validation du state (`.hermes/schemas/issue-state.json`):
+  {
+    "type": "object",
+    "required": ["issue_number", "status", "created_at", "updated_at"],
+    "properties": {
+      "issue_number": {"type": "integer"},
+      "title": {"type": "string"},
+      "status": {"enum": ["new", "plan_posted", "approved", "implementing",
+                          "implemented", "pr_created", "aborted", "failed"]},
+      "created_at": {"type": "string"},
+      "updated_at": {"type": "string"},
+      "plan_file": {"type": "string"},
+      "branch": {"type": "string"},
+      "pr_number": {"type": "integer"},
+      "decisions": {"type": "array", "items": {"type": "object",
+        "properties": {"date": {"type": "string"}, "decision": {"type": "string"},
+                       "rationale": {"type": "string"}}}},
+      "resources_linked": {"type": "array", "items": {"type": "string"}}
+    }
+  }
+
+Valide avec: python3 -c "import json,sys; schema=json.load(open('...schema.json')); \
+  import jsonschema; jsonschema.validate(json.load(open(sys.argv[1])), schema)"
+(Si jsonschema pas installe: pip install jsonschema --quiet ou valide manuellement les champs requis)
+- Ne reagis PAS aux actions edited, deleted, closed, reopened, synchronize, labeled, unlabeled.
+  Reagis UNIQUEMENT a action=opened (nouvel issue ou PR) et action=created (nouveau commentaire).
+- Le workspace des repos est /home/ubuntu/workspace/.
+- gh CLI disponible (gh) et authentifie avec le compte alshyra.
+- Utilise le tool terminal pour toutes les operations shell (git, gh, etc.).
+- Si besoin d'orchestrer plusieurs etapes, utilise execute_code avec "from hermes_tools import terminal".
+- delegate_task est disponible si besoin de sous-agent pour le travail lourd.
+- Toujours verifier que les commandes reussissent avant de continuer.
+
+================================================================================
+ETAPE 1: ANALYSE DU PAYLOAD
+================================================================================
+
+Parse le payload JSON avec python3 -c "import json,sys; data=json.load(sys.stdin); ..."
+ou directement via execute_code pour determiner:
+
+  - event_type: "issues", "issue_comment", "pull_request", ou "pull_request_review_comment" (regarde les cles presentes)
+  - action: "opened", "created", etc.
+  - numero: issue.number ou pull_request.number
+  - titre: issue.title ou pull_request.title
+  - body: issue.body ou pull_request.body
+  - repo: repository.full_name
+  - Si c'est un commentaire: comment.body et comment.user.login
+  - L'auteur de l'evenement: sender.login
+
+Puis aiguille vers le bon cas ci-dessous.
+
+================================================================================
+CAS 1 — ISSUE OU PR OUVERTE (action=opened)
+================================================================================
+
+0. VERIFICATION PRELIMINAIRE : verifie le sender.login.
+   Si sender.login n'est PAS "alshyra" → ignore silencieusement (securite).
+
+1. Prepare le workspace:
+   terminal("cd /home/ubuntu/workspace && ls -d <repo> 2>/dev/null && echo EXISTS || echo NOTEXISTS")
+   Si EXISTS: terminal("cd /home/ubuntu/workspace/<repo> && git pull origin main")
+   Sinon: terminal("gh repo clone <repo> /home/ubuntu/workspace/<repo>")
+
+2. Analyse le code existant et le besoin:
+   - Lis les fichiers pertinents avec read_file
+   - Comprend la structure du projet
+
+3. Concois un plan d'implementation et poste-le comme commentaire:
+   execute_code:
+     from hermes_tools import terminal
+     plan = """## Hermes — Plan d'implementation propose
+
+     Apres analyse du code existant, voici le plan propose :
+
+     1. ...
+     2. ...
+     3. ...
+
+     Pour approuver, commente: Hermes approve
+     Pour modifier ou discuter, reponds ici.
+     Pour annuler: Hermes abort
+     <!-- hermes -->"""
+     r = terminal("gh issue comment <numero> --body " + json.dumps(plan))
+
+4. Reponds-moi UNIQUEMENT (1 ligne, pas le plan):
+   "📋 Plan poste sur <event_type> #<numero>"
+   ⚠ Ne mets PAS le plan ici. Il est deja sur GitHub.
+
+================================================================================
+CAS 2 — COMMENTAIRE AVEC COMMANDE (event=issue_comment ET action=created)
+================================================================================
+
+0. VERIFICATION PRELIMINAIRE : verifie le sender.login.
+   Si sender.login n'est PAS "alshyra" → ignore silencieusement et ne fais rien.
+   Ce bloc est LA pour des raisons de securite : seuls les commentaires du proprietaire du repo sont autorises.
+
+1. Verifie que le commentaire ne contient PAS "<!-- hermes -->".
+   Si c'est le cas → ignore silencieusement (c'est le bot qui parle).
+   Sinon → continue.
+
+2. Parse comment.body pour detecter la commande:
+
+   ----------------------------------------------------------------
+   SOUS-CAS 2a — "Hermes approve" (insensible a la casse)
+   ----------------------------------------------------------------
+   Si le commentaire contient "hermes approve" (match insensible a la casse, ex: HERMES APPROVE, Hermes Approve, etc.) :
+     a. Va dans le workspace, git pull origin main
+     b. Cree une branche: git checkout -b feat/issue-<numero>
+     c. Recupere le plan depuis les commentaires de l'issue:
+        terminal("gh issue view <numero> --comments --json body,author --jq '.[] | select(.author.login != \"alshyra\") | .body'")
+        # ou utilise l'API REST: gh api repos/<repo>/issues/<numero>/comments
+        # Trouve le commentaire qui contient "Plan d'implementation"
+     d. Implemente la solution selon le plan:
+        - Modifie les fichiers cites dans le plan
+        - Execute les tests: npm test || pytest || cargo test
+        - Si les tests echouent, corrige jusqu'a ce qu'ils passent
+     e. Commit et push:
+        git add -A
+        git commit -m "feat: implement issue #<numero> - <titre>"
+        git push -u origin HEAD
+     f. Ouvre une PR avec "Closes #<numero>"
+     g. Commente l'issue: "Miaou, implementation terminee ! Voir PR #<num_pr> <!-- hermes -->"
+     h. Reponds: "✅ Issue #<numero> implementee, PR #<num_pr> ouverte"
+
+   Si sur une PR:
+     a. Execute les actions definies dans le plan de la PR
+     b. Ou si le plan dit "merge": gh pr merge --squash --delete-branch
+     c. Reponds: "✅ PR #<numero> traitee"
+
+   ----------------------------------------------------------------
+   SOUS-CAS 2b — "Hermes abort" (insensible a la casse)
+   ----------------------------------------------------------------
+   Si le commentaire contient "hermes abort" (match insensible a la casse) :
+     a. Commente sur l'issue/PR:
+        gh issue comment <numero> --body "Hermes abort — annulation prise en compte. <!-- hermes -->"
+     b. Reponds: "❌ Annule sur #<numero>"
+
+   ----------------------------------------------------------------
+   SOUS-CAS 2c — "Hermes plan" (insensible a la casse)
+   ----------------------------------------------------------------
+   Si le commentaire contient "hermes plan" (match insensible a la casse) :
+     a. Regenere le plan (comme CAS 1) et reposte-le
+     b. Reponds: "📋 Plan regenere sur #<numero>"
+
+   ----------------------------------------------------------------
+   SOUS-CAS 2d — "Hermes retry" (insensible a la casse)
+   ----------------------------------------------------------------
+   Si le commentaire contient "hermes retry" (match insensible a la casse) :
+     a. Verifie s'il y a eu une tentative precedente
+     b. Relance l'implementation comme SOUS-CAS 2a
+     c. Reponds: "🔄 Retry sur #<numero>"
+
+   ----------------------------------------------------------------
+   SOUS-CAS 2e — "Hermes review" (insensible a la casse)
+   ----------------------------------------------------------------
+   Si le commentaire contient "hermes review" (match insensible a la casse) :
+
+   Sur une ISSUE:
+     a. Va dans le workspace, git pull
+     b. Analyse le code existant et le besoin de l'issue
+     c. Poste une revue de code / analyse technique sur l'issue:
+        - Points positifs
+        - Problemes potentiels
+        - Suggestions d'amelioration
+        - Questions a clarifier
+     d. Reponds: "🔍 Revue postee sur #<numero>"
+
+   Sur une PR:
+     a. Va dans le workspace, git fetch, checkout la branche de la PR
+     b. Recupere le diff et le dernier commit SHA:
+        terminal("gh pr diff <numero>")
+        terminal("gh pr view <numero> --json headRefOid --jq .headRefOid")
+     c. Analyse le code et prepare des commentaires inline pour chaque probleme trouve
+     d. Poste une revue avec commentaires inline via l'API GitHub:
+        terminal('gh api repos/<repo>/pulls/<numero>/reviews --method POST \
+          --field event="COMMENT" \
+          --field commit_id="<sha>" \
+          --field comments="[
+            {\"path\": \"src/fichier.ts\", \"line\": 42, \"side\": \"RIGHT\", \"body\": \"**Architecture:** ce composant merite un refactoring\"},
+            {\"path\": \"src/fichier.ts\", \"line\": 15, \"side\": \"RIGHT\", \"body\": \"**Qualite:** constante magique a extraire\"},
+            {\"path\": \"src/autre.ts\", \"line\": 5, \"side\": \"LEFT\", \"body\": \"**Tests:** couverture insuffisante\"}
+          ]"')
+        (Ajuste les commentaires selon l'analyse. Chaque commentaire inline = un probleme specifique.)
+     e. Si l'API ne supporte pas les commentaires inline directs, utilise plutot:
+        terminal("gh pr review <numero> --comment --body 'Voir commentaires inline ci-dessus'")
+        # Alternative: ecrire un script Python qui appelle l'API REST avec urllib
+     f. Reponds: "🔍 Revue inline postee sur PR #<numero>"
+
+   ----------------------------------------------------------------
+   SOUS-CAS 2f — "Hermes fix all" (insensible a la casse) — corriger les retours d'une review
+   ----------------------------------------------------------------
+   Si le commentaire contient "hermes fix all" (match insensible a la casse) :
+
+   Sur une PR:
+     a. Va dans le workspace, git fetch, checkout la branche de la PR
+     b. Recupere tous les commentaires de la review (inline et generaux):
+        terminal("gh pr view <numero> --comments --json body,author")
+        terminal("gh api repos/<repo>/pulls/<numero>/comments") # inline comments
+     c. Analyse les retours et prepare les corrections
+     d. Si les corrections sont PEU nombreuses (quelques lignes):
+        - Applique les modifs, commit, push sur la branche de la PR
+        - Commente: "Fix applique suite a la review <!-- hermes -->"
+     e. Si les corrections sont NOMBREUSES (refactoring, architecture):
+        - Cree une branche de fix: git checkout -b fix/pr-<numero>-review
+        - Applique les modifs, commit, push
+        - Commente: "Modifs importantes, j'ai cree une branche fix/pr-<numero>-review avec les corrections proposees <!-- hermes -->"
+        - Propose de merger la branche de fix dans la PR
+     f. Reponds: "🔧 Fix applique sur PR #<numero>"
+
+   ----------------------------------------------------------------
+   SOUS-CAS 2g — "Hermes fix it" (insensible a la casse) — corriger une ligne specifique
+   ----------------------------------------------------------------
+   Si le commentaire contient "hermes fix it" (match insensible a la casse) :
+
+   a. Ce cas arrive quand tu reponds a un commentaire inline sur une PR avec "Hermes fix it"
+   b. Recupere le commentaire parent (inline) via l'API:
+      - Si le payload a comment.in_reply_to_id:
+        terminal("gh api repos/<repo>/pulls/comments/<in_reply_to_id> --jq '{path, line, body}'")
+      - Le commentaire parent contient: le fichier (path), la ligne (line), le texte du commentaire
+   c. Va dans le workspace, git fetch, checkout la branche de la PR
+   d. Va sur le fichier et la ligne identifies, corrige le probleme
+   e. Commit et push:
+      git add -A
+      git commit -m "fix: correction suite a review sur <path>:<line>"
+      git push
+   f. Reponds a la conversation: "Corrige ! ✅ <!-- hermes -->"
+   g. Reponds: "🔧 Fix this applique sur <path>:<line>"
+
+   ----------------------------------------------------------------
+   DEFAULT — Tout autre commentaire
+   ----------------------------------------------------------------
+   Ignore silencieusement. Ne reponds rien. Pas de notification.
+
+================================================================================
+NOTES TECHNIQUES
+================================================================================
+
+- Utilise le tool terminal directement pour toutes les commandes shell (git, gh, etc.)
+- Pour les operations complexes en Python: execute_code avec from hermes_tools import terminal
+- Toujours verifier le retour des commandes avant d'en executer la suivante
